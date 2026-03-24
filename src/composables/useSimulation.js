@@ -214,6 +214,139 @@ export function useSimulation() {
     return currentStats.value.aFreq === 0
   })
 
+  /**
+   * Threshold analysis for the current config.
+   *
+   * The A gene faces two conditions to persist:
+   *
+   * 1. NECESSARY (independent of family size):
+   *    s₁ > 2·s₀
+   *    If this fails, no family size can save the gene. Intuition: in any Aa×Aa
+   *    family, 1/4 of offspring are AA (sterile "cost") and 1/2 are Aa (the
+   *    gene's productive carriers). The survival boost must overcome this 2:1
+   *    ratio, requiring the altruist group to survive at more than twice the rate
+   *    of unprotected groups.
+   *
+   * 2. FAMILY SIZE (given condition 1 holds):
+   *    Family size affects how often an altruist actually appears in a sibling group.
+   *    α = 1 - (3/4)ⁿ  is the probability a sibling group from two Aa parents
+   *    contains at least one altruist. With only one child, no siblings to save.
+   *
+   *    Full threshold: 3α·s₁ > 2·s₀·(1 + 2α)
+   *
+   *    Rearranged to find minimum α (and thus minimum n):
+   *    α_min = 2·s₀ / (3·s₁ - 4·s₀)
+   *    n_min = ⌈-ln(1 - α_min) / ln(4/3)⌉
+   *
+   *    As n→∞, α→1 and this collapses to the necessary condition s₁ > 2s₀.
+   *    As n=1, α=0.25 and you need s₁ > 4s₀.
+   */
+  const hamilton = computed(() => {
+    const n  = config.offspringPerPair
+    const s0 = config.baseSurvivalChance
+    const s1 = config.altruistSurvivalChance
+
+    // α: probability a sibling group from Aa×Aa parents has ≥1 altruist
+    const alpha = 1 - Math.pow(0.75, n)
+
+    // Necessary condition (n-independent)
+    const necessaryPasses = s1 > 2 * s0
+
+    // Full condition including family size effect
+    const lhs    = 3 * alpha * s1
+    const rhs    = 2 * s0 * (1 + 2 * alpha)
+    const passes = lhs > rhs
+
+    // Minimum family size (when necessary condition is met)
+    let nMin = Infinity
+    if (necessaryPasses) {
+      const alphaDenom = 3 * s1 - 4 * s0
+      if (alphaDenom > 0) {
+        const alphaMin = 2 * s0 / alphaDenom
+        if (alphaMin < 1) {
+          nMin = Math.floor(-Math.log(1 - alphaMin) / Math.log(4 / 3)) + 1
+        }
+      }
+    }
+
+    // Selection pressure at the starting frequency vs genetic drift
+    // Near the threshold, selection scales as f² (very weak when A is rare)
+    // If selection < drift, the gene will likely die before reaching equilibrium
+    const f0 = config.initialAFrequency  // A allele freq → use as Aa carrier freq proxy
+    const A  = alpha * s1 / 2 + (1 - alpha) * 2 * s0 / 3
+    const B  = alpha * s1 / 4 + (1 - alpha) * s0 / 3
+    const denom0 = f0 * f0 * (A + B - s0) + s0
+    const fPrime0 = denom0 > 0
+      ? (f0 * f0 * A + f0 * (1 - f0) * s0) / denom0
+      : f0
+    const deltaF = fPrime0 - f0   // selection push per generation at f0
+
+    // Drift SD per generation (standard population genetics estimate)
+    // Family-level all-or-nothing survival amplifies this in practice
+    const N      = config.populationCap
+    const driftSD = Math.sqrt(f0 * (1 - f0) / Math.max(N, 1))
+
+    const selDriftRatio = driftSD > 0 ? deltaF / driftSD : 0
+    const driftRisk = selDriftRatio < 1   ? 'high'
+                    : selDriftRatio < 2   ? 'moderate'
+                    :                       'low'
+
+    return { lhs, rhs, passes, necessaryPasses, alpha, nMin, s0, s1, n,
+             deltaF, driftSD, selDriftRatio, driftRisk }
+  })
+
+  /**
+   * Predicted equilibrium A allele frequency (analytical).
+   *
+   * Derived from the fixed-point condition on Aa carrier frequency among breeders.
+   * Since AA agents can't breed (altruistReproductionChance=0), the A allele only
+   * exists in Aa heterozygotes. The equilibrium Aa carrier frequency is:
+   *
+   *   f_eq = 2(1 - 2s₀) / (3 - 4s₀)   [large-n approximation, s₁=1]
+   *
+   * Since all A alleles are in Aa carriers:
+   *   A allele freq = f_eq / 2 = (1 - 2s₀) / (3 - 4s₀)
+   *
+   * Valid when: s₀ < 0.5 AND s₁ = 1.0
+   * The approximation assumes families are large enough that most Aa×Aa groups
+   * contain at least one altruist. Accuracy improves with larger offspringPerPair.
+   *
+   * When altruistReproductionChance > 0, some AA breed and the formula shifts upward
+   * (more A alleles in pool). The formula below adds a correction for this.
+   */
+  const equilibrium = computed(() => {
+    const s0 = config.baseSurvivalChance
+    const s1 = config.altruistSurvivalChance
+    const n  = config.offspringPerPair
+    const rc = config.altruistReproductionChance
+
+    // Only meaningful when the full threshold is met
+    if (!hamilton.value.passes) return { aFreq: 0, valid: false, note: 'Below threshold — gene dies out' }
+
+    const alpha = hamilton.value.alpha
+
+    // General equilibrium: fixed point of the Aa carrier frequency among breeders.
+    // Derived from per-pair A-allele accounting across all pair types (Aa×Aa, Aa×aa, aa×aa).
+    //
+    //   A_coeff = α·s₁/2 + (1−α)·2s₀/3    [A alleles contributed per Aa×Aa unit]
+    //   B_coeff = α·s₁/4 + (1−α)·s₀/3     [aa contribution per Aa×Aa unit]
+    //   f_eq (Aa carrier freq) = (A_coeff − s₀) / (A_coeff + B_coeff − s₀)
+    //   A allele freq = f_eq / 2  (all A alleles live in Aa carriers when rc=0)
+    const A = alpha * s1 / 2 + (1 - alpha) * 2 * s0 / 3
+    const B = alpha * s1 / 4 + (1 - alpha) * s0 / 3
+    const denom = A + B - s0
+    if (denom <= 0) return { aFreq: 0, valid: false, note: 'Unstable' }
+
+    const f_eq = (A - s0) / denom
+    if (f_eq <= 0) return { aFreq: 0, valid: false, note: 'Below threshold — gene dies out' }
+
+    // Boost when AA can sometimes breed
+    const reproBoost = rc > 0 ? rc * f_eq * 0.25 : 0
+    const aFreq = Math.max(0, Math.min(0.5, f_eq / 2 + reproBoost))
+
+    return { aFreq, fAa: f_eq, alpha, valid: true, note: '' }
+  })
+
   return {
     config,
     generation,
@@ -222,6 +355,8 @@ export function useSimulation() {
     currentStats,
     isExtinct,
     aAlleleGone,
+    hamilton,
+    equilibrium,
     init,
     step,
   }
