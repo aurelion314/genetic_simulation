@@ -48,6 +48,21 @@ function pct(v) {
   <div class="debug-panel">
     <h2>Simulation Debug Panel</h2>
 
+    <section class="section mechanics">
+      <h3>Model Mechanics (what this simulation actually does)</h3>
+      <ul>
+        <li>Adults pair randomly; each pair produces <strong>n offspring</strong> ("Offspring per pair").</li>
+        <li>Each sibling group then faces one shared survival event.</li>
+        <li>If the group has <strong>at least one AA</strong>, group survival chance is <code>altruistSurvivalChance</code>.</li>
+        <li>If no AA appears, group survival chance is <code>baseSurvivalChance</code>.</li>
+        <li>After a group survives, each AA survives to breed only with <code>altruistReproductionChance</code> (0 means always fatal).</li>
+      </ul>
+      <div class="mechanics-note">
+        This means AA does not directly "save everyone for sure" unless <code>altruistSurvivalChance = 1</code>.
+        It only switches the group from the base survival regime to the altruist survival regime.
+      </div>
+    </section>
+
     <!-- Config -->
     <section class="section">
       <h3>Config</h3>
@@ -61,7 +76,7 @@ function pct(v) {
         <label>Population cap
           <input type="number" v-model.number="sim.config.populationCap" min="10" max="2000" />
         </label>
-        <label>Offspring per pair (also = sibling group size — affects equilibrium level, not threshold)
+        <label>Offspring per pair (also = sibling group size — affects both equilibrium level and minimum family size)
           <input type="number" v-model.number="sim.config.offspringPerPair" min="2" max="12" />
         </label>
         <label>Base survival chance (no altruist)
@@ -76,47 +91,98 @@ function pct(v) {
       </div>
     </section>
 
-    <!-- Hamilton's Rule -->
+    <!-- Viability checks -->
     <section class="section hamilton" :class="sim.hamilton.value.passes ? 'passes' : 'fails'">
-      <h3>Survival Threshold</h3>
+      <h3>Gene &amp; Population Viability</h3>
 
       <div class="condition-row" :class="sim.hamilton.value.necessaryPasses ? 'ok' : 'bad'">
-        <strong>1. Rate condition (any family size):</strong>
-        s₁ &gt; 2·s₀ →
-        {{ sim.hamilton.value.s1.toFixed(2) }} {{ sim.hamilton.value.necessaryPasses ? '>' : '≤' }} {{ (2 * sim.hamilton.value.s0).toFixed(2) }}
-        <span v-if="!sim.hamilton.value.necessaryPasses"> — fails; no family size can save the gene</span>
+        <strong>1. Can altruist groups beat baseline deaths (rate check)?</strong>
+        <template v-if="sim.hamilton.value.ra > 0">
+          Effective altruist advantage &gt; baseline damage:
+          {{ (sim.hamilton.value.s1 * (1 + sim.hamilton.value.ra)).toFixed(2) }}
+          {{ sim.hamilton.value.necessaryPasses ? '>' : '≤' }}
+          {{ (2 * sim.hamilton.value.s0).toFixed(2) }}
+          (includes AA reproduction factor rₐ={{ sim.hamilton.value.ra.toFixed(2) }})
+        </template>
+        <template v-else>
+          Altruist-group survival must exceed twice baseline survival:
+          {{ sim.hamilton.value.s1.toFixed(2) }} {{ sim.hamilton.value.necessaryPasses ? '>' : '≤' }} {{ (2 * sim.hamilton.value.s0).toFixed(2) }}
+        </template>
+        <span v-if="!sim.hamilton.value.necessaryPasses"> — fails: no family size can rescue the allele under these rates</span>
       </div>
 
-      <div v-if="sim.hamilton.value.necessaryPasses" class="condition-row" :class="sim.hamilton.value.passes ? 'ok' : 'bad'">
-        <strong>2. Family size condition:</strong>
-        3α·s₁ &gt; 2·s₀·(1+2α) →
-        {{ sim.hamilton.value.lhs.toFixed(3) }} {{ sim.hamilton.value.passes ? '>' : '≤' }} {{ sim.hamilton.value.rhs.toFixed(3) }}
-        (α = {{ sim.hamilton.value.alpha.toFixed(3) }} for n={{ sim.hamilton.value.n }})
-        <span v-if="!sim.hamilton.value.passes"> — minimum family size needed: {{ sim.hamilton.value.nMin }}</span>
-        <span v-else> — minimum family size for these rates: {{ sim.hamilton.value.nMin }}</span>
+      <div class="condition-row" :class="sim.hamilton.value.numericPasses ? 'ok' : 'bad'">
+        <strong>2. Does A increase when rare? (primary numeric test)</strong>
+        Starting at A={{ pct(sim.hamilton.value.rareInitialP) }}, one deterministic step gives
+        p′={{ pct(sim.hamilton.value.rareNextP) }}
+        (growth {{ sim.hamilton.value.rareGrowthFactor.toFixed(3) }}×,
+        Δp={{ sim.hamilton.value.rareDeltaP.toFixed(4) }})
+        <span v-if="sim.hamilton.value.numericPasses"> — grows when rare</span>
+        <span v-else> — declines when rare</span>
       </div>
 
-      <div v-if="sim.hamilton.value.passes" class="condition-row drift-row"
+      <div class="condition-row" :class="sim.hamilton.value.numericPasses ? 'ok' : 'bad'">
+        <strong>3. Practical minimum family size (numeric search):</strong>
+        <span v-if="sim.hamilton.value.nMinNumeric !== Infinity">n_min = {{ sim.hamilton.value.nMinNumeric }} (searched n=2..30)</span>
+        <span v-else>no invading family size found in n=2..30</span>
+      </div>
+
+      <div class="condition-row" :class="sim.hamilton.value.demographicPasses === undefined ? 'warn' : (sim.hamilton.value.demographicPasses ? 'ok' : 'bad')">
+        <strong>4. Is total population self-sustaining?</strong>
+        <template v-if="sim.hamilton.value.replacementPerPairStart !== undefined">
+          Need expected breeders per parent pair to stay at or above 2.
+          Start: {{ sim.hamilton.value.replacementPerPairStart.toFixed(2) }}
+          <span v-if="sim.hamilton.value.replacementPerPairEq !== undefined">; near equilibrium: {{ sim.hamilton.value.replacementPerPairEq.toFixed(2) }}</span>
+          <span v-if="sim.hamilton.value.demographicPasses"> — sustainable</span>
+          <span v-else> — below replacement, so population can crash before gene equilibrium is reached</span>
+        </template>
+        <template v-else>
+          Replacement check is unavailable in the current model output.
+        </template>
+      </div>
+
+      <div v-if="sim.hamilton.value.genePasses" class="condition-row"
            :class="sim.hamilton.value.driftRisk === 'low' ? 'ok' : sim.hamilton.value.driftRisk === 'moderate' ? 'warn' : 'bad'">
-        <strong>3. Drift risk at starting frequency ({{ pct(sim.config.initialAFrequency) }}):</strong>
-        selection Δf = {{ (sim.hamilton.value.deltaF * 100).toFixed(3) }}% vs
-        drift SD ≈ {{ (sim.hamilton.value.driftSD * 100).toFixed(3) }}% per generation →
-        ratio {{ sim.hamilton.value.selDriftRatio.toFixed(2) }}x —
-        <strong>{{ sim.hamilton.value.driftRisk }} drift risk</strong>
-        <span v-if="sim.hamilton.value.driftRisk !== 'low'">
-          (increase population cap, family size, or initial A freq to reduce)
-        </span>
+        <strong>5. Drift stability — <span :class="'risk-' + sim.hamilton.value.driftRisk">{{ sim.hamilton.value.driftRisk }} overall risk</span></strong>
+        <div class="drift-subrow"
+             :class="sim.hamilton.value.invasionRelevant ? ('risk-' + sim.hamilton.value.invasionRisk) : 'risk-neutral'">
+          <span class="drift-label">Invasion from rarity (p≈1%)</span>
+          selection/drift = {{ sim.hamilton.value.invasionRatio.toFixed(2) }}×
+          —
+          <strong v-if="sim.hamilton.value.invasionRelevant">{{ sim.hamilton.value.invasionRisk }} risk</strong>
+          <strong v-else>context-only check</strong>
+          <span v-if="sim.hamilton.value.invasionRelevant" class="drift-hint">
+            this matters because initial A is low; increase pop cap, offspring, or start higher
+          </span>
+          <span v-else class="drift-hint">
+            not currently limiting because initial A is already {{ pct(sim.config.initialAFrequency) }}
+          </span>
+        </div>
+        <div class="drift-subrow" :class="'risk-' + sim.hamilton.value.persistRisk">
+          <span class="drift-label">Persistence</span>
+          at equilibrium: ~{{ sim.hamilton.value.expectedCarriers }} Aa carriers
+          ({{ pct(sim.hamilton.value.eqAFreq * 2) }} of {{ sim.config.populationCap }})
+          — <strong>{{ sim.hamilton.value.persistRisk }} risk</strong>
+          <span v-if="sim.hamilton.value.persistRisk !== 'low'" class="drift-hint">
+            raise population cap or family size to increase carrier count
+          </span>
+        </div>
       </div>
 
       <div class="hamilton-verdict">
         <template v-if="sim.hamilton.value.passes">
-          ✓ Gene <strong>should persist</strong>
+          ✓ Gene <strong>should persist</strong> and population replacement is viable
+        </template>
+        <template v-else-if="sim.hamilton.value.genePasses && !sim.hamilton.value.demographicPasses">
+          ⚠ Gene can be favored in frequency terms, but <strong>population is below replacement</strong>
+          (expected breeders per pair &lt; 2), so extinction is likely before equilibrium
         </template>
         <template v-else-if="!sim.hamilton.value.necessaryPasses">
           ✗ Gene <strong>cannot persist at any family size</strong> — increase altruist survival or decrease base survival
         </template>
         <template v-else>
-          ✗ Gene <strong>dies due to small family size</strong> — need n ≥ {{ sim.hamilton.value.nMin }}
+          ✗ Gene <strong>dies due to small family size</strong>
+          <span v-if="sim.hamilton.value.nMinNumeric !== Infinity"> — need n ≥ {{ sim.hamilton.value.nMinNumeric }}</span>
         </template>
       </div>
 
@@ -185,6 +251,19 @@ function pct(v) {
           <td>{{ sim.currentStats.value.groupsTotal }}
             ({{ sim.currentStats.value.groupsSaved }} survived,
              {{ sim.currentStats.value.groupsLost }} lost)</td>
+        </tr>
+        <tr>
+          <th>Groups with vs without AA</th>
+          <td>{{ sim.currentStats.value.groupsWithAltruist }} with AA,
+              {{ sim.currentStats.value.groupsWithoutAltruist }} without AA</td>
+        </tr>
+        <tr>
+          <th>Altruists consumed this gen</th>
+          <td>{{ sim.currentStats.value.altruistsConsumed }}</td>
+        </tr>
+        <tr>
+          <th>Survivors before cap</th>
+          <td>{{ sim.currentStats.value.survivorsBeforeCap }}</td>
         </tr>
       </table>
     </section>
@@ -314,26 +393,12 @@ button.active { border-color: var(--accent); color: var(--accent); }
 .hamilton.passes { border-color: #22c55e; }
 .hamilton.fails  { border-color: #ef4444; }
 
-.hamilton-equation {
-  display: flex;
-  align-items: center;
-  gap: 0.5rem;
-  flex-wrap: wrap;
-  font-size: 1rem;
-  margin: 0.6rem 0 0.4rem;
-}
-.term { background: var(--bg); border: 1px solid var(--border); border-radius: 4px; padding: 0.2rem 0.5rem; }
-.sep  { color: var(--text-muted); }
-.lhs  { font-weight: bold; font-size: 1.1rem; }
-.rhs  { font-weight: bold; font-size: 1.1rem; color: var(--text-muted); }
-
 .hamilton-verdict {
   font-size: 0.9rem;
   margin-top: 0.25rem;
 }
 .hamilton.passes .hamilton-verdict { color: #22c55e; }
 .hamilton.fails  .hamilton-verdict { color: #ef4444; }
-.hamilton-note { font-size: 0.8rem; color: var(--text-muted); margin: 0.25rem 0; }
 
 .condition-row {
   font-size: 0.88rem;
@@ -346,6 +411,25 @@ button.active { border-color: var(--accent); color: var(--accent); }
 .condition-row.warn { border-left-color: #facc15; background: rgba(250,204,21,0.07); }
 .condition-row.bad  { border-left-color: #ef4444; background: rgba(239,68,68,0.07); }
 
+.drift-subrow {
+  margin-top: 0.25rem;
+  margin-left: 0.5rem;
+  font-size: 0.85rem;
+}
+.drift-label {
+  font-weight: 600;
+  margin-right: 0.15rem;
+}
+.drift-hint {
+  color: var(--text-muted);
+  font-style: italic;
+  font-size: 0.82rem;
+}
+.risk-low      { color: #22c55e; }
+.risk-moderate { color: #facc15; }
+.risk-high     { color: #ef4444; }
+.risk-neutral  { color: var(--text-muted); }
+
 .equilibrium {
   margin-top: 0.5rem;
   font-size: 0.9rem;
@@ -357,6 +441,22 @@ button.active { border-color: var(--accent); color: var(--accent); }
 .drift-note {
   margin-top: 0.4rem;
   font-size: 0.8rem;
+  color: var(--text-muted);
+}
+
+.mechanics ul {
+  margin: 0.4rem 0 0;
+  padding-left: 1.1rem;
+  font-size: 0.88rem;
+}
+
+.mechanics li {
+  margin: 0.25rem 0;
+}
+
+.mechanics-note {
+  margin-top: 0.45rem;
+  font-size: 0.82rem;
   color: var(--text-muted);
 }
 

@@ -23,18 +23,133 @@ import { ref, reactive, computed } from 'vue'
  * If families were random strangers the gene would provide no benefit to itself.
  */
 
+// ─── Numerical genetics helpers (pure functions, outside reactive system) ────
+
+/**
+ * Compute expected next-generation genotype proportions given current breeder
+ * genotype frequencies. Handles all six pair types and altruistReproductionChance.
+ *
+ * When ra > 0, AA agents can breed, creating AA×Aa, AA×aa, AA×AA pairs whose
+ * offspring alter the composition of subsequent generations. This full accounting
+ * is what lets the formulas remain accurate for any value of ra.
+ */
+function computeNextGenFreqs(fAA, fAa, faa, { offspringPerPair: n, baseSurvivalChance: s0, altruistSurvivalChance: s1, altruistReproductionChance: ra }) {
+  const pAnyAA_AaAa = 1 - Math.pow(0.75, n) // P(>=1 AA | Aa×Aa)
+  const pNoAA_AaAa  = 1 - pAnyAA_AaAa
+  const pAnyAA_AAAa = 1 - Math.pow(0.50, n) // P(>=1 AA | AA×Aa)
+  const pNoAA_AAAa  = 1 - pAnyAA_AAAa
+
+  let nAA = 0, nAa = 0, naa = 0
+
+  // AA×AA → all AA offspring; always has altruist, group survives s1
+  nAA += fAA * fAA * ra * s1 * n
+
+  // 2×AA×Aa → 50% AA, 50% Aa offspring
+  // No-AA case means all offspring are Aa.
+  // Expected breeder contributions are exact (not conditional approximations).
+  {
+    const w = 2 * fAA * fAa
+    const expectedAAFromAltruistGroups = n / 2
+    const expectedAaFromNoAltruist     = n * pNoAA_AAAa
+    const expectedAaFromAltruistGroups = (n / 2) - expectedAaFromNoAltruist
+
+    nAA += w * ra * s1 * expectedAAFromAltruistGroups
+    nAa += w * s1 * expectedAaFromAltruistGroups
+    nAa += w * s0 * expectedAaFromNoAltruist
+  }
+
+  // 2×AA×aa → all Aa offspring; no AA in offspring, no altruist, survives s0
+  nAa += 2 * fAA * faa * s0 * n
+
+  // Aa×Aa → 25% AA, 50% Aa, 25% aa offspring
+  // No-AA case means each child is Aa with prob 2/3 and aa with prob 1/3.
+  // Expected breeder contributions are exact (not conditional approximations).
+  {
+    const w = fAa * fAa
+    const expectedAaFromNoAltruist     = n * (2 / 3) * pNoAA_AaAa
+    const expectedaaFromNoAltruist     = n * (1 / 3) * pNoAA_AaAa
+    const expectedAAFromAltruistGroups = n / 4
+    const expectedAaFromAltruistGroups = (n / 2) - expectedAaFromNoAltruist
+    const expectedaaFromAltruistGroups = (n / 4) - expectedaaFromNoAltruist
+
+    nAA += w * ra * s1 * expectedAAFromAltruistGroups
+    nAa += w * s1 * expectedAaFromAltruistGroups
+    naa += w * s1 * expectedaaFromAltruistGroups
+    nAa += w * s0 * expectedAaFromNoAltruist
+    naa += w * s0 * expectedaaFromNoAltruist
+  }
+
+  // 2×Aa×aa → 50% Aa, 50% aa; no altruist, survives s0
+  {
+    const w = 2 * fAa * faa
+    nAa += w * s0 * (n / 2)
+    naa += w * s0 * (n / 2)
+  }
+
+  // aa×aa → all aa; no altruist, survives s0
+  naa += faa * faa * s0 * n
+
+  const total = nAA + nAa + naa
+  if (total <= 0) return { fAA: 0, fAa: 0, faa: 1, aFreq: 0 }
+  const newFAA = nAA / total, newFAa = nAa / total, newFaa = naa / total
+  return { fAA: newFAA, fAa: newFAa, faa: newFaa, aFreq: (2 * newFAA + newFAa) / 2 }
+}
+
+function rareAlleleGrowth(cfg, pRare = 0.01) {
+  const p = Math.max(0.001, Math.min(0.25, pRare))
+  const fAA = p * p
+  const fAa = 2 * p * (1 - p)
+  const faa = (1 - p) * (1 - p)
+  const next = computeNextGenFreqs(fAA, fAa, faa, cfg)
+  const growthFactor = p > 0 ? next.aFreq / p : 0
+  return {
+    p,
+    nextP: next.aFreq,
+    growthFactor,
+    deltaP: next.aFreq - p,
+  }
+}
+
+function findNumericMinFamilySize(cfg, maxFamilySize = 30, pRare = 0.01) {
+  for (let n = 2; n <= maxFamilySize; n++) {
+    const growth = rareAlleleGrowth({ ...cfg, offspringPerPair: n }, pRare)
+    if (growth.growthFactor > 1) return n
+  }
+  return Infinity
+}
+
+/**
+ * Find the stable non-zero equilibrium by iterating computeNextGenFreqs to
+ * convergence. Returns full state {fAA, fAa, faa, aFreq} so callers can use
+ * carrier frequencies directly (e.g. for drift stability estimates).
+ */
+function findEquilibrium(cfg) {
+  const p0 = 0.25
+  let fAA = p0 * p0, fAa = 2 * p0 * (1 - p0), faa = (1 - p0) * (1 - p0)
+  for (let i = 0; i < 400; i++) {
+    const next = computeNextGenFreqs(fAA, fAa, faa, cfg)
+    if (Math.abs(next.fAA - fAA) + Math.abs(next.fAa - fAa) + Math.abs(next.faa - faa) < 1e-9) {
+      return next
+    }
+    fAA = next.fAA; fAa = next.fAa; faa = next.faa
+  }
+  return { fAA, fAa, faa, aFreq: (2 * fAA + fAa) / 2 }
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+
 export function useSimulation() {
 
   // ─── Config ────────────────────────────────────────────────────────────────
 
   const config = reactive({
-    initialPopulation:          100,
+    initialPopulation:          1000,
     initialAFrequency:          0.15,  // starting frequency of A allele
-    populationCap:              300,
-    baseSurvivalChance:         0.5,   // sibling group survival with no altruist
+    populationCap:              3000,
+    baseSurvivalChance:         0.3,   // sibling group survival with no altruist
     altruistSurvivalChance:     1.0,   // sibling group survival with altruist present
     altruistReproductionChance: 0.0,   // chance AA survives to breed (0 = always sterile)
-    offspringPerPair:           4,     // also = sibling group size
+    offspringPerPair:           5,     // also = sibling group size
   })
 
   // ─── State ─────────────────────────────────────────────────────────────────
@@ -121,6 +236,10 @@ export function useSimulation() {
       groupsTotal:    meta.groupsTotal  ?? 0,
       groupsSaved:    meta.groupsSaved  ?? 0,
       groupsLost:     meta.groupsLost   ?? 0,
+      groupsWithAltruist:  meta.groupsWithAltruist ?? 0,
+      groupsWithoutAltruist: meta.groupsWithoutAltruist ?? 0,
+      altruistsConsumed: meta.altruistsConsumed ?? 0,
+      survivorsBeforeCap: meta.survivorsBeforeCap ?? breeders.length,
     })
   }
 
@@ -144,12 +263,23 @@ export function useSimulation() {
 
     // 2. Survival phase — each sibling group faces a challenge together
     const nextGenPool = []
-    let groupsSaved = 0, groupsLost = 0, altruistsBorn = 0
+    let groupsSaved = 0
+    let groupsLost = 0
+    let groupsWithAltruist = 0
+    let groupsWithoutAltruist = 0
+    let altruistsBorn = 0
+    let altruistsConsumed = 0
 
     for (const group of siblingGroups) {
-      const altruist = group.find(a => a.genotype === 'AA')
-      if (altruist) altruistsBorn++
-      const survivalChance = altruist
+      const altruistsInGroup = group.filter(a => a.genotype === 'AA').length
+      if (altruistsInGroup > 0) {
+        groupsWithAltruist++
+        altruistsBorn += altruistsInGroup
+      } else {
+        groupsWithoutAltruist++
+      }
+
+      const survivalChance = altruistsInGroup > 0
         ? config.altruistSurvivalChance
         : config.baseSurvivalChance
 
@@ -160,8 +290,9 @@ export function useSimulation() {
             // Altruist survives to breed only by chance
             if (Math.random() < config.altruistReproductionChance) {
               nextGenPool.push(a)
+            } else {
+              altruistsConsumed++
             }
-            // else: altruist is consumed by the act of protecting
           } else {
             nextGenPool.push(a)
           }
@@ -184,7 +315,11 @@ export function useSimulation() {
       groupsTotal:   siblingGroups.length,
       groupsSaved,
       groupsLost,
+      groupsWithAltruist,
+      groupsWithoutAltruist,
       altruistsBorn,
+      altruistsConsumed,
+      survivorsBeforeCap: nextGenPool.length,
     })
   }
 
@@ -215,136 +350,113 @@ export function useSimulation() {
   })
 
   /**
-   * Threshold analysis for the current config.
+   * Threshold analysis for the current config, ra-corrected.
    *
-   * The A gene faces two conditions to persist:
+   * When ra > 0, AA agents partially reproduce, reducing the genetic "cost" of
+   * the altruism gene by a factor of (1 + ra). Both threshold conditions update:
    *
-   * 1. NECESSARY (independent of family size):
-   *    s₁ > 2·s₀
-   *    If this fails, no family size can save the gene. Intuition: in any Aa×Aa
-   *    family, 1/4 of offspring are AA (sterile "cost") and 1/2 are Aa (the
-   *    gene's productive carriers). The survival boost must overcome this 2:1
-   *    ratio, requiring the altruist group to survive at more than twice the rate
-   *    of unprotected groups.
+   * 1. NECESSARY: s₁·(1 + rₐ) > 2·s₀
+   *    At ra=0 this is s₁ > 2s₀. At ra=1 (AA breeds freely) it becomes s₁ > s₀,
+   *    meaning any survival advantage is sufficient.
    *
-   * 2. FAMILY SIZE (given condition 1 holds):
-   *    Family size affects how often an altruist actually appears in a sibling group.
-   *    α = 1 - (3/4)ⁿ  is the probability a sibling group from two Aa parents
-   *    contains at least one altruist. With only one child, no siblings to save.
+   * 2. FULL (ra-corrected): 3α·s₁·(1 + rₐ) > 2·s₀·(1 + 2α)
+   *    α = 1 - (3/4)ⁿ.  α_min = 2s₀ / (3s₁(1+rₐ) − 4s₀)
    *
-   *    Full threshold: 3α·s₁ > 2·s₀·(1 + 2α)
-   *
-   *    Rearranged to find minimum α (and thus minimum n):
-   *    α_min = 2·s₀ / (3·s₁ - 4·s₀)
-   *    n_min = ⌈-ln(1 - α_min) / ln(4/3)⌉
-   *
-   *    As n→∞, α→1 and this collapses to the necessary condition s₁ > 2s₀.
-   *    As n=1, α=0.25 and you need s₁ > 4s₀.
+   * Drift risk is computed numerically using computeNextGenFreqs so it
+   * automatically reflects the ra contribution.
    */
   const hamilton = computed(() => {
     const n  = config.offspringPerPair
     const s0 = config.baseSurvivalChance
     const s1 = config.altruistSurvivalChance
-
-    // α: probability a sibling group from Aa×Aa parents has ≥1 altruist
+    const ra = config.altruistReproductionChance
     const alpha = 1 - Math.pow(0.75, n)
 
-    // Necessary condition (n-independent)
-    const necessaryPasses = s1 > 2 * s0
+    // 1. Necessary condition (n-independent, ra-corrected)
+    const necessaryPasses = s1 * (1 + ra) > 2 * s0
 
-    // Full condition including family size effect
-    const lhs    = 3 * alpha * s1
+    // 2. Full condition including family size (ra-corrected)
+    const lhs    = 3 * alpha * s1 * (1 + ra)
     const rhs    = 2 * s0 * (1 + 2 * alpha)
-    const passes = lhs > rhs
+    const analyticPasses = lhs > rhs
 
-    // Minimum family size (when necessary condition is met)
-    let nMin = Infinity
+    // Minimum family size from analytic approximation
+    let nMinAnalytic = Infinity
     if (necessaryPasses) {
-      const alphaDenom = 3 * s1 - 4 * s0
+      const alphaDenom = 3 * s1 * (1 + ra) - 4 * s0
       if (alphaDenom > 0) {
         const alphaMin = 2 * s0 / alphaDenom
         if (alphaMin < 1) {
-          nMin = Math.floor(-Math.log(1 - alphaMin) / Math.log(4 / 3)) + 1
+          nMinAnalytic = Math.floor(-Math.log(1 - alphaMin) / Math.log(4 / 3)) + 1
         }
       }
     }
 
-    // Selection pressure at the starting frequency vs genetic drift
-    // Near the threshold, selection scales as f² (very weak when A is rare)
-    // If selection < drift, the gene will likely die before reaching equilibrium
-    const f0 = config.initialAFrequency  // A allele freq → use as Aa carrier freq proxy
-    const A  = alpha * s1 / 2 + (1 - alpha) * 2 * s0 / 3
-    const B  = alpha * s1 / 4 + (1 - alpha) * s0 / 3
-    const denom0 = f0 * f0 * (A + B - s0) + s0
-    const fPrime0 = denom0 > 0
-      ? (f0 * f0 * A + f0 * (1 - f0) * s0) / denom0
-      : f0
-    const deltaF = fPrime0 - f0   // selection push per generation at f0
+    // Rare-allele growth criterion using the same deterministic recursion as the simulator.
+    // This is the most direct numerical check of "can A increase when rare?"
+    const rareGrowth = rareAlleleGrowth(config, 0.01)
+    const numericPasses = rareGrowth.growthFactor > 1
+    const nMinNumeric = findNumericMinFamilySize(config, 30, 0.01)
+    const passes = numericPasses
 
-    // Drift SD per generation (standard population genetics estimate)
-    // Family-level all-or-nothing survival amplifies this in practice
-    const N      = config.populationCap
-    const driftSD = Math.sqrt(f0 * (1 - f0) / Math.max(N, 1))
+    // Equilibrium — computed here so drift stability can use it
+    const eqState = passes ? findEquilibrium(config) : { fAA: 0, fAa: 0, faa: 1, aFreq: 0 }
+    const eqAFreq = eqState.aFreq < 0.001 ? 0 : eqState.aFreq
 
-    const selDriftRatio = driftSD > 0 ? deltaF / driftSD : 0
-    const driftRisk = selDriftRatio < 1   ? 'high'
-                    : selDriftRatio < 2   ? 'moderate'
-                    :                       'low'
+    // Drift stability 1: persistence at equilibrium (carrier count)
+    // More Aa carriers at equilibrium → stronger restoring selection → harder to drift out.
+    const expectedCarriers = Math.round(eqState.fAa * config.populationCap)
+    const persistRisk = !passes              ? null
+                      : expectedCarriers > 100 ? 'low'
+                      : expectedCarriers > 30  ? 'moderate'
+                      :                          'high'
 
-    return { lhs, rhs, passes, necessaryPasses, alpha, nMin, s0, s1, n,
-             deltaF, driftSD, selDriftRatio, driftRisk }
+    // Drift stability 2: establishment risk — can the gene survive drift at low frequency?
+    // At low A freq, selection benefit scales as p² (only Aa×Aa pairs produce AA).
+    // This makes the selective advantage tiny near zero, easily overwhelmed by drift.
+    // We measure selection-to-drift ratio at the initial A frequency.
+    //   ratio > 2:   selection dominates — gene reliably establishes
+    //   ratio 0.5–2: borderline — gene may establish but runs will vary
+    //   ratio < 0.5: drift dominates — gene will almost always die before establishing
+    const p_init = Math.max(config.initialAFrequency, 0.01)
+    const fAa_test = Math.min(2 * p_init, 1)
+    const faa_test = Math.max(1 - fAa_test, 0)
+    const nextAtInit = passes ? computeNextGenFreqs(0, fAa_test, faa_test, config) : null
+    const deltaP_init = nextAtInit ? nextAtInit.aFreq - p_init : 0
+    const driftSD_init = Math.sqrt(p_init * (1 - p_init) / (2 * config.populationCap))
+    const establishRatio = passes && driftSD_init > 0 ? deltaP_init / driftSD_init : 0
+    const establishRisk = !passes              ? null
+                        : establishRatio > 2   ? 'low'
+                        : establishRatio > 0.5 ? 'moderate'
+                        :                        'high'
+
+    // Overall: worst of the two metrics
+    const riskOrder = { low: 0, moderate: 1, high: 2 }
+    const driftRisk = !passes ? null
+      : ['low', 'moderate', 'high'][Math.max(riskOrder[persistRisk], riskOrder[establishRisk])]
+
+    return { lhs, rhs, passes, analyticPasses, numericPasses, necessaryPasses, alpha,
+             nMinAnalytic, nMinNumeric, s0, s1, n, ra,
+             rareInitialP: rareGrowth.p, rareNextP: rareGrowth.nextP,
+             rareDeltaP: rareGrowth.deltaP, rareGrowthFactor: rareGrowth.growthFactor,
+             eqAFreq, expectedCarriers, persistRisk, establishRatio, establishRisk, driftRisk }
   })
 
   /**
-   * Predicted equilibrium A allele frequency (analytical).
+   * Predicted equilibrium A allele frequency — computed numerically.
    *
-   * Derived from the fixed-point condition on Aa carrier frequency among breeders.
-   * Since AA agents can't breed (altruistReproductionChance=0), the A allele only
-   * exists in Aa heterozygotes. The equilibrium Aa carrier frequency is:
-   *
-   *   f_eq = 2(1 - 2s₀) / (3 - 4s₀)   [large-n approximation, s₁=1]
-   *
-   * Since all A alleles are in Aa carriers:
-   *   A allele freq = f_eq / 2 = (1 - 2s₀) / (3 - 4s₀)
-   *
-   * Valid when: s₀ < 0.5 AND s₁ = 1.0
-   * The approximation assumes families are large enough that most Aa×Aa groups
-   * contain at least one altruist. Accuracy improves with larger offspringPerPair.
-   *
-   * When altruistReproductionChance > 0, some AA breed and the formula shifts upward
-   * (more A alleles in pool). The formula below adds a correction for this.
+   * Uses findEquilibrium() which iterates computeNextGenFreqs() to its fixed
+   * point. This automatically handles any value of altruistReproductionChance:
+   *   - ra=0: only Aa/aa breed → equilibrium matches the closed-form formula
+   *   - ra>0: AA breed too, creating AA×Aa/AA×aa pairs that shift the equilibrium
+   *           upward (more A alleles circulating via AA breeders)
+   *   - ra=1: AA breed freely → A allele can reach high equilibrium or even fixation
    */
   const equilibrium = computed(() => {
-    const s0 = config.baseSurvivalChance
-    const s1 = config.altruistSurvivalChance
-    const n  = config.offspringPerPair
-    const rc = config.altruistReproductionChance
-
-    // Only meaningful when the full threshold is met
-    if (!hamilton.value.passes) return { aFreq: 0, valid: false, note: 'Below threshold — gene dies out' }
-
-    const alpha = hamilton.value.alpha
-
-    // General equilibrium: fixed point of the Aa carrier frequency among breeders.
-    // Derived from per-pair A-allele accounting across all pair types (Aa×Aa, Aa×aa, aa×aa).
-    //
-    //   A_coeff = α·s₁/2 + (1−α)·2s₀/3    [A alleles contributed per Aa×Aa unit]
-    //   B_coeff = α·s₁/4 + (1−α)·s₀/3     [aa contribution per Aa×Aa unit]
-    //   f_eq (Aa carrier freq) = (A_coeff − s₀) / (A_coeff + B_coeff − s₀)
-    //   A allele freq = f_eq / 2  (all A alleles live in Aa carriers when rc=0)
-    const A = alpha * s1 / 2 + (1 - alpha) * 2 * s0 / 3
-    const B = alpha * s1 / 4 + (1 - alpha) * s0 / 3
-    const denom = A + B - s0
-    if (denom <= 0) return { aFreq: 0, valid: false, note: 'Unstable' }
-
-    const f_eq = (A - s0) / denom
-    if (f_eq <= 0) return { aFreq: 0, valid: false, note: 'Below threshold — gene dies out' }
-
-    // Boost when AA can sometimes breed
-    const reproBoost = rc > 0 ? rc * f_eq * 0.25 : 0
-    const aFreq = Math.max(0, Math.min(0.5, f_eq / 2 + reproBoost))
-
-    return { aFreq, fAa: f_eq, alpha, valid: true, note: '' }
+    const aFreq = hamilton.value.eqAFreq
+    if (!hamilton.value.passes || aFreq < 0.001)
+      return { aFreq: 0, valid: false, note: 'Below threshold — gene dies out' }
+    return { aFreq, valid: true, note: '' }
   })
 
   return {
