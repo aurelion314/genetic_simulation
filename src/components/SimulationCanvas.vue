@@ -2,19 +2,12 @@
 /**
  * SimulationCanvas — survival outcome viewer
  *
- * After each generation step, shows every sibling group that was formed,
- * split into two rows:
- *   • "With AA expressed"  — groups where the trait was present
- *   • "Without AA"         — all other groups
+ * Shows every sibling group from the last step, split into two sections:
+ *   "With AA expressed"  vs  "Without AA"
  *
- * Within each row, groups are sorted survived-first (bright colors) then
- * died (gray), making the difference in survival rates immediately visible.
- *
- * Each group icon is a mini cluster of colored dots — one per sibling:
- *   red  = AA  (trait expressed)
- *   orange = Aa (carrier)
- *   blue   = aa (normal)
- *   gray   = any member of a group that died
+ * Within each section, groups are sorted survived-first (colored) then died
+ * (gray). Cell size scales down automatically to fit all groups; canvas
+ * height grows as needed — no hard cap on displayed groups.
  */
 import { inject, ref, watch, onMounted, onUnmounted } from 'vue'
 
@@ -24,44 +17,58 @@ const cvs     = ref(null)
 let ctx  = null
 let robs = null
 
-// ─── Layout constants ─────────────────────────────────────────────────────
-const P     = 16    // outer padding
-const LW    = 72    // left-label column width
-const GW    = 36    // group cell width  (includes gap)
-const GH    = 36    // group cell height (includes gap)
-const CR    = 10    // radius of the member cluster
-const MR    = 3.2   // radius of each member dot
-const HDRH  = 42    // section header height
-const SLBH  = 15    // sub-row label height
-const SGAP  = 18    // gap between the two main sections
-const RGAP  = 6     // gap between survived / died sub-rows
-const MAXG  = 54    // max groups displayed per sub-row
+// ─── Fixed layout constants ───────────────────────────────────────────────
+const P        = 16     // outer padding
+const LW       = 74     // left-label column width
+const HDRH     = 42     // section header height
+const SLBH     = 15     // sub-row label height
+const SGAP     = 18     // gap between the two main sections
+const RGAP     = 8      // gap between survived / died sub-rows
+const MIN_GW   = 20     // minimum group cell size (px)
+const MAX_GW   = 40     // maximum group cell size (px)
+const MAX_ROWS = 5      // target max rows per sub-row before cells shrink
 
 const ALIVE = { AA: '#ef4444', Aa: '#f97316', aa: '#3b82f6' }
 const DCOL  = 'rgba(100,116,139,0.4)'
 
-// ─── Height calculation ───────────────────────────────────────────────────
-function numCols(w) {
-  return Math.max(1, Math.floor((w - P * 2 - LW) / GW))
+// ─── Dynamic layout per sub-row ───────────────────────────────────────────
+function availW(W) { return W - P * 2 - LW }
+
+/**
+ * Compute cell size, columns, rows, cluster radius, dot radius for N groups.
+ * Cell size shrinks from MAX_GW down to MIN_GW to keep rows ≤ MAX_ROWS.
+ * Below MIN_GW we just accept more rows rather than making dots illegible.
+ */
+function layout(n, W) {
+  if (n <= 0) return { gw: MAX_GW, gh: MAX_GW, cols: 1, rows: 0, cr: 0, mr: 0 }
+  const avail      = availW(W)
+  const targetCols = Math.ceil(n / MAX_ROWS)
+  const rawGW      = Math.floor(avail / targetCols)
+  const gw         = Math.max(MIN_GW, Math.min(MAX_GW, rawGW))
+  const cols       = Math.max(1, Math.floor(avail / gw))
+  const rows       = Math.ceil(n / cols)
+  const cr         = gw * 0.265          // cluster spread radius
+  const mr         = Math.max(1.8, gw * 0.088)  // dot radius
+  return { gw, gh: gw, cols, rows, cr, mr }
 }
 
-function subH(n, cols) {
+function subRowH(n, W) {
   if (n <= 0) return 0
-  return SLBH + Math.ceil(Math.min(n, MAXG) / cols) * GH
+  const { rows, gh } = layout(n, W)
+  return SLBH + rows * gh
 }
 
-function secH(groups, cols) {
-  const ns = Math.min(groups.filter(g =>  g.survived).length, MAXG)
-  const nd = Math.min(groups.filter(g => !g.survived).length, MAXG)
-  return HDRH + subH(ns, cols) + RGAP + subH(nd, cols) + P
+function sectionH(groups, W) {
+  const ns = groups.filter(g =>  g.survived).length
+  const nd = groups.filter(g => !g.survived).length
+  return HDRH + subRowH(ns, W) + RGAP + subRowH(nd, W) + P
 }
 
-function totalH(frame, w) {
+function totalH(frame, W) {
   if (!frame?.groups?.length) return 180
-  const cols = numCols(w)
-  const wAA  = frame.groups.filter(g => g.hadAA)
+  const wAA  = frame.groups.filter(g =>  g.hadAA)
   const noAA = frame.groups.filter(g => !g.hadAA)
-  return P + secH(wAA, cols) + SGAP + secH(noAA, cols) + P
+  return P + sectionH(wAA, W) + SGAP + sectionH(noAA, W) + P
 }
 
 // ─── Render entry ─────────────────────────────────────────────────────────
@@ -98,26 +105,25 @@ function drawAll(W, H, frame) {
     return
   }
 
-  const cols = numCols(W)
   const wAA  = frame.groups.filter(g =>  g.hadAA)
   const noAA = frame.groups.filter(g => !g.hadAA)
 
   let y = P
-  y = drawSection(W, y, cols, wAA,  'With AA expressed', '#ef4444')
+  y = drawSection(W, y, wAA,  'With AA expressed', '#ef4444')
   y += SGAP
-      drawSection(W, y, cols, noAA, 'Without AA',        '#3b82f6')
+      drawSection(W, y, noAA, 'Without AA',        '#3b82f6')
 }
 
-// ─── Section (one of the two halves) ─────────────────────────────────────
-function drawSection(W, y0, cols, groups, title, accent) {
+// ─── Section ──────────────────────────────────────────────────────────────
+function drawSection(W, y0, groups, title, accent) {
   if (groups.length === 0) return y0
 
   const survived = groups.filter(g =>  g.survived)
   const died     = groups.filter(g => !g.survived)
   const pct      = Math.round(survived.length / groups.length * 100)
-  const sh       = secH(groups, cols)
+  const sh       = sectionH(groups, W)
 
-  // Tinted section background
+  // Tinted background
   ctx.fillStyle = accent + '0c'
   ctx.beginPath()
   ctx.roundRect(P / 2, y0, W - P, sh, 8)
@@ -129,7 +135,7 @@ function drawSection(W, y0, cols, groups, title, accent) {
   ctx.textBaseline = 'alphabetic'
   ctx.fillText(title, P, y0 + 16)
 
-  // Survival rate badge (right-aligned)
+  // Survival rate badge
   const badgeText = `${pct}% survived  (${survived.length} / ${groups.length})`
   ctx.font = '11px "Segoe UI", system-ui, sans-serif'
   const tw     = ctx.measureText(badgeText).width
@@ -144,17 +150,17 @@ function drawSection(W, y0, cols, groups, title, accent) {
   ctx.fillText(badgeText, bx + 7, by + 13)
 
   let y = y0 + HDRH
-  if (survived.length > 0) y = drawSubRow(W, y, cols, survived, '✓ survived', true)
+  if (survived.length > 0) y = drawSubRow(W, y, survived, '✓ survived', true)
   y += RGAP
-  if (died.length > 0)     y = drawSubRow(W, y, cols, died,     '✗ died',     false)
+  if (died.length > 0)     y = drawSubRow(W, y, died,     '✗ died',     false)
 
   return y0 + sh
 }
 
-// ─── Sub-row (survived or died) ───────────────────────────────────────────
-function drawSubRow(W, y0, cols, groups, label, alive) {
-  const disp = groups.slice(0, MAXG)
-  const rows = Math.ceil(disp.length / cols)
+// ─── Sub-row ──────────────────────────────────────────────────────────────
+function drawSubRow(W, y0, groups, label, alive) {
+  const { gw, gh, cols, cr, mr } = layout(groups.length, W)
+  const rows = Math.ceil(groups.length / cols)
 
   // Row label
   ctx.font         = '10px "Segoe UI", system-ui, sans-serif'
@@ -162,32 +168,29 @@ function drawSubRow(W, y0, cols, groups, label, alive) {
   ctx.textBaseline = 'alphabetic'
   ctx.fillText(label, P, y0 + 11)
 
-  // Group icons
   const x0 = P + LW
-  disp.forEach((group, i) => {
+  groups.forEach((group, i) => {
     const col = i % cols
     const row = Math.floor(i / cols)
     drawGroupIcon(
-      x0 + col * GW + GW / 2,
-      y0 + SLBH + row * GH + GH / 2,
-      group,
-      alive,
+      x0 + col * gw + gw / 2,
+      y0 + SLBH + row * gh + gh / 2,
+      group, alive, cr, mr,
     )
   })
 
-  return y0 + SLBH + rows * GH
+  return y0 + SLBH + rows * gh
 }
 
-// ─── Group icon (cluster of member dots) ─────────────────────────────────
-function drawGroupIcon(cx, cy, group, alive) {
+// ─── Group icon ───────────────────────────────────────────────────────────
+function drawGroupIcon(cx, cy, group, alive, cr, mr) {
   const members = group.members.slice(0, 6)
   const n       = members.length
-
   members.forEach((m, i) => {
     const angle = n === 1 ? -Math.PI / 2 : (i / n) * Math.PI * 2 - Math.PI / 2
-    const r     = n === 1 ? 0 : CR
+    const r     = n === 1 ? 0 : cr
     ctx.beginPath()
-    ctx.arc(cx + r * Math.cos(angle), cy + r * Math.sin(angle), MR, 0, Math.PI * 2)
+    ctx.arc(cx + r * Math.cos(angle), cy + r * Math.sin(angle), mr, 0, Math.PI * 2)
     ctx.fillStyle = alive ? ALIVE[m.genotype] : DCOL
     ctx.fill()
   })
@@ -209,7 +212,6 @@ watch(() => sim.generation.value, rerender)
   <div ref="wrapRef" class="sim-wrap">
     <canvas ref="cvs"></canvas>
 
-    <!-- Genotype color legend -->
     <div class="legend">
       <span class="dot dot-AA"></span><span>AA — trait expressed</span>
       <span class="dot dot-Aa"></span><span>Aa — carrier</span>
@@ -226,7 +228,6 @@ watch(() => sim.generation.value, rerender)
   border: 1px solid #2a2d3a;
   border-radius: 10px;
   overflow: hidden;
-  position: relative;
 }
 
 .sim-wrap canvas {
