@@ -19,11 +19,12 @@ function pct(v) {
         <li>Each sibling group then faces one shared survival event.</li>
         <li>If the group has <strong>at least one AA</strong>, group survival chance is <code>altruistSurvivalChance</code>.</li>
         <li>If no AA appears, group survival chance is <code>baseSurvivalChance</code>.</li>
-        <li>After a group survives, each AA survives to breed only with <code>altruistReproductionChance</code> (0 means always fatal).</li>
+        <li>After a group survives, each AA individual can reproduce only with probability <code>altruistReproductionChance</code> (0 = always sterile).</li>
       </ul>
       <div class="mechanics-note">
-        This means AA does not directly "save everyone for sure" unless <code>altruistSurvivalChance = 1</code>.
-        It only switches the group from the base survival regime to the altruist survival regime.
+        AA does not directly guarantee survival — it switches the group from the base survival regime to the higher one.
+        The trait itself is left abstract: it could be fighting ability, aggression, a physical adaptation, or anything
+        that benefits the group while imposing a reproductive cost on the carrier.
       </div>
     </section>
 

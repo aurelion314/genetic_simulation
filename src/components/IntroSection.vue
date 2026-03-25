@@ -3,8 +3,8 @@
     <div class="intro-badge">Evolution · Kin Selection</div>
     <h1 class="intro-title">When Dying for Your Family Makes Genetic Sense</h1>
     <p class="intro-lead">
-      Can a gene that <em>kills its carrier</em> still spread through a population?
-      The answer is yes — and this simulation proves it.
+      Can a gene that prevents its carrier from reproducing still spread through a population?
+      The answer is yes — as long as it benefits the right relatives.
     </p>
 
     <div class="intro-cards">
@@ -13,8 +13,9 @@
         <h3>The Gene</h3>
         <p>
           Allele <strong class="a-color">A</strong> is recessive. Only individuals with two copies
-          (<strong class="aa-color">AA</strong>) express the altruist trait. They protect their
-          sibling group from survival threats — but cannot reproduce.
+          (<strong class="aa-color">AA</strong>) express the trait. Whatever that trait is —
+          fighting off predators, hoarding resources, intimidating rivals — it raises their
+          group's survival odds while preventing the carrier from reproducing.
         </p>
       </div>
 
@@ -23,8 +24,9 @@
         <h3>The Mechanism</h3>
         <p>
           Siblings share ~50% of their genes. When an <strong class="aa-color">AA</strong>
-          altruist sacrifices itself to protect its siblings, it boosts survival of individuals
-          who likely carry a copy of <strong class="a-color">A</strong> themselves.
+          individual's trait improves sibling group survival, it boosts the odds that copies of
+          <strong class="a-color">A</strong> — carried by those siblings — make it to the
+          next generation.
         </p>
       </div>
 
@@ -33,18 +35,18 @@
         <h3>Hamilton's Rule</h3>
         <p>
           A gene spreads when <strong>rB &gt; C</strong> — relatedness × benefit exceeds cost.
-          With full siblings (r ≈ 0.5), saving even a few relatives can overcome a 100%
-          reproductive cost.
+          With full siblings (r ≈ 0.5), raising a few relatives' survival chances can overcome
+          even a 100% reproductive cost to the carrier.
         </p>
       </div>
 
       <div class="intro-card">
-        <div class="card-icon">🎲</div>
-        <h3>The Simulation</h3>
+        <div class="card-icon">💡</div>
+        <h3>The Key Insight</h3>
         <p>
-          Pairs of adults breed and produce sibling groups. Each group then faces a survival
-          event. Groups with an <strong class="aa-color">AA</strong> member survive at a much
-          higher rate. Adjust the parameters and watch the gene's fate unfold.
+          The carrier doesn't have to be noble or selfless. They could be aggressive, antisocial,
+          or simply infertile as a side-effect. What matters is the <em>gene's</em> net effect
+          across all copies — including those hiding in relatives.
         </p>
       </div>
     </div>

@@ -74,7 +74,7 @@ function barWidth(count) {
     <div class="groups">
       <div class="group-stat">
         <span class="group-n">{{ sim.currentStats.value.groupsWithAltruist }}</span>
-        <span class="group-label">groups with altruist</span>
+        <span class="group-label">groups with AA</span>
       </div>
       <div class="group-divider">|</div>
       <div class="group-stat">
