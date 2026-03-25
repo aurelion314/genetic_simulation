@@ -1,43 +1,7 @@
 <script setup>
-import { ref } from 'vue'
-import { useSimulation } from '../composables/useSimulation.js'
+import { inject } from 'vue'
 
-const sim = useSimulation()
-sim.init()
-
-const autoRunning = ref(false)
-let autoInterval = null
-
-function stepOnce() {
-  if (!sim.isExtinct.value) sim.step()
-}
-
-function runN(n) {
-  for (let i = 0; i < n && !sim.isExtinct.value; i++) sim.step()
-}
-
-function toggleAuto() {
-  if (autoRunning.value) {
-    clearInterval(autoInterval)
-    autoInterval = null
-    autoRunning.value = false
-  } else {
-    autoRunning.value = true
-    autoInterval = setInterval(() => {
-      if (sim.isExtinct.value) {
-        clearInterval(autoInterval)
-        autoRunning.value = false
-        return
-      }
-      sim.step()
-    }, 100)
-  }
-}
-
-function reset() {
-  if (autoRunning.value) toggleAuto()
-  sim.init()
-}
+const sim = inject('sim')
 
 function pct(v) {
   return (v * 100).toFixed(1) + '%'
@@ -60,34 +24,6 @@ function pct(v) {
       <div class="mechanics-note">
         This means AA does not directly "save everyone for sure" unless <code>altruistSurvivalChance = 1</code>.
         It only switches the group from the base survival regime to the altruist survival regime.
-      </div>
-    </section>
-
-    <!-- Config -->
-    <section class="section">
-      <h3>Config</h3>
-      <div class="grid">
-        <label>Initial population
-          <input type="number" v-model.number="sim.config.initialPopulation" min="10" max="1000" />
-        </label>
-        <label>Initial A freq
-          <input type="number" v-model.number="sim.config.initialAFrequency" min="0.01" max="0.99" step="0.01" />
-        </label>
-        <label>Population cap
-          <input type="number" v-model.number="sim.config.populationCap" min="10" max="2000" />
-        </label>
-        <label>Offspring per pair (also = sibling group size — affects both equilibrium level and minimum family size)
-          <input type="number" v-model.number="sim.config.offspringPerPair" min="2" max="12" />
-        </label>
-        <label>Base survival chance (no altruist)
-          <input type="number" v-model.number="sim.config.baseSurvivalChance" min="0" max="1" step="0.05" />
-        </label>
-        <label>Altruist survival chance
-          <input type="number" v-model.number="sim.config.altruistSurvivalChance" min="0" max="1" step="0.05" />
-        </label>
-        <label>Altruist reproduction chance
-          <input type="number" v-model.number="sim.config.altruistReproductionChance" min="0" max="1" step="0.05" />
-        </label>
       </div>
     </section>
 
@@ -127,35 +63,18 @@ function pct(v) {
         <span v-else>no invading family size found in n=2..30</span>
       </div>
 
-      <div class="condition-row" :class="sim.hamilton.value.demographicPasses === undefined ? 'warn' : (sim.hamilton.value.demographicPasses ? 'ok' : 'bad')">
-        <strong>4. Is total population self-sustaining?</strong>
-        <template v-if="sim.hamilton.value.replacementPerPairStart !== undefined">
-          Need expected breeders per parent pair to stay at or above 2.
-          Start: {{ sim.hamilton.value.replacementPerPairStart.toFixed(2) }}
-          <span v-if="sim.hamilton.value.replacementPerPairEq !== undefined">; near equilibrium: {{ sim.hamilton.value.replacementPerPairEq.toFixed(2) }}</span>
-          <span v-if="sim.hamilton.value.demographicPasses"> — sustainable</span>
-          <span v-else> — below replacement, so population can crash before gene equilibrium is reached</span>
-        </template>
-        <template v-else>
-          Replacement check is unavailable in the current model output.
-        </template>
-      </div>
-
-      <div v-if="sim.hamilton.value.genePasses" class="condition-row"
+      <div v-if="sim.hamilton.value.passes" class="condition-row"
            :class="sim.hamilton.value.driftRisk === 'low' ? 'ok' : sim.hamilton.value.driftRisk === 'moderate' ? 'warn' : 'bad'">
-        <strong>5. Drift stability — <span :class="'risk-' + sim.hamilton.value.driftRisk">{{ sim.hamilton.value.driftRisk }} overall risk</span></strong>
+        <strong>4. Drift stability — <span :class="'risk-' + sim.hamilton.value.driftRisk">{{ sim.hamilton.value.driftRisk }} overall risk</span></strong>
         <div class="drift-subrow"
-             :class="sim.hamilton.value.invasionRelevant ? ('risk-' + sim.hamilton.value.invasionRisk) : 'risk-neutral'">
-          <span class="drift-label">Invasion from rarity (p≈1%)</span>
-          selection/drift = {{ sim.hamilton.value.invasionRatio.toFixed(2) }}×
+             :class="sim.config.initialAFrequency < 0.1 ? ('risk-' + sim.hamilton.value.establishRisk) : 'risk-neutral'">
+          <span class="drift-label">Establishment from rarity (p≈1%)</span>
+          selection/drift = {{ sim.hamilton.value.establishRatio.toFixed(2) }}×
           —
-          <strong v-if="sim.hamilton.value.invasionRelevant">{{ sim.hamilton.value.invasionRisk }} risk</strong>
-          <strong v-else>context-only check</strong>
-          <span v-if="sim.hamilton.value.invasionRelevant" class="drift-hint">
-            this matters because initial A is low; increase pop cap, offspring, or start higher
-          </span>
-          <span v-else class="drift-hint">
-            not currently limiting because initial A is already {{ pct(sim.config.initialAFrequency) }}
+          <strong v-if="sim.config.initialAFrequency < 0.1">{{ sim.hamilton.value.establishRisk }} risk</strong>
+          <strong v-else>context-only (initial A already {{ pct(sim.config.initialAFrequency) }})</strong>
+          <span v-if="sim.config.initialAFrequency < 0.1" class="drift-hint">
+            initial A is low — increase pop cap, offspring, or starting frequency to improve establishment odds
           </span>
         </div>
         <div class="drift-subrow" :class="'risk-' + sim.hamilton.value.persistRisk">
@@ -171,11 +90,7 @@ function pct(v) {
 
       <div class="hamilton-verdict">
         <template v-if="sim.hamilton.value.passes">
-          ✓ Gene <strong>should persist</strong> and population replacement is viable
-        </template>
-        <template v-else-if="sim.hamilton.value.genePasses && !sim.hamilton.value.demographicPasses">
-          ⚠ Gene can be favored in frequency terms, but <strong>population is below replacement</strong>
-          (expected breeders per pair &lt; 2), so extinction is likely before equilibrium
+          ✓ Gene <strong>should persist</strong>
         </template>
         <template v-else-if="!sim.hamilton.value.necessaryPasses">
           ✗ Gene <strong>cannot persist at any family size</strong> — increase altruist survival or decrease base survival
@@ -197,17 +112,6 @@ function pct(v) {
         ⚠ Even above threshold, the gene will eventually go extinct by <strong>genetic drift</strong>
         in a finite population — this is expected. Larger populations drift more slowly.
       </div>
-    </section>
-
-    <!-- Controls -->
-    <section class="section controls">
-      <button @click="reset">Reset</button>
-      <button @click="stepOnce" :disabled="sim.isExtinct.value">Step ×1</button>
-      <button @click="runN(10)" :disabled="sim.isExtinct.value">Run ×10</button>
-      <button @click="runN(50)" :disabled="sim.isExtinct.value">Run ×50</button>
-      <button @click="toggleAuto" :class="{ active: autoRunning }">
-        {{ autoRunning ? 'Pause' : 'Auto Run' }}
-      </button>
     </section>
 
     <!-- Current stats -->
