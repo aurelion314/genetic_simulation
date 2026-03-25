@@ -149,14 +149,15 @@ export function useSimulation() {
     baseSurvivalChance:         0.3,   // sibling group survival with no altruist
     altruistSurvivalChance:     1.0,   // sibling group survival with altruist present
     altruistReproductionChance: 0.0,   // chance AA survives to breed (0 = always sterile)
-    offspringPerPair:           5,     // also = sibling group size
+    offspringPerPair:           6,     // also = sibling group size
   })
 
   // ─── State ─────────────────────────────────────────────────────────────────
 
-  const generation = ref(0)
-  const agents     = ref([])
-  const history    = ref([])
+  const generation      = ref(0)
+  const agents          = ref([])
+  const history         = ref([])
+  const lastVisualFrame = ref(null)
 
   let nextId = 0
 
@@ -261,46 +262,45 @@ export function useSimulation() {
       siblingGroups.push(siblings)
     }
 
-    // 2. Survival phase — each sibling group faces a challenge together
+    // 2. Survival phase — determine outcomes per group (two-pass so we can capture visual data)
+    const groupOutcomes = siblingGroups.map(group => {
+      const hadAA    = group.some(a => a.genotype === 'AA')
+      const chance   = hadAA ? config.altruistSurvivalChance : config.baseSurvivalChance
+      const survived = Math.random() < chance
+      return { group, hadAA, survived }
+    })
+
     const nextGenPool = []
-    let groupsSaved = 0
-    let groupsLost = 0
-    let groupsWithAltruist = 0
-    let groupsWithoutAltruist = 0
-    let altruistsBorn = 0
-    let altruistsConsumed = 0
+    let groupsSaved = 0, groupsLost = 0
+    let groupsWithAltruist = 0, groupsWithoutAltruist = 0
+    let altruistsBorn = 0, altruistsConsumed = 0
 
-    for (const group of siblingGroups) {
-      const altruistsInGroup = group.filter(a => a.genotype === 'AA').length
-      if (altruistsInGroup > 0) {
-        groupsWithAltruist++
-        altruistsBorn += altruistsInGroup
-      } else {
-        groupsWithoutAltruist++
-      }
+    for (const { group, hadAA, survived } of groupOutcomes) {
+      if (hadAA) { groupsWithAltruist++; altruistsBorn += group.filter(a => a.genotype === 'AA').length }
+      else         groupsWithoutAltruist++
 
-      const survivalChance = altruistsInGroup > 0
-        ? config.altruistSurvivalChance
-        : config.baseSurvivalChance
-
-      if (Math.random() < survivalChance) {
+      if (survived) {
         groupsSaved++
         for (const a of group) {
           if (a.genotype === 'AA') {
-            // Altruist survives to breed only by chance
-            if (Math.random() < config.altruistReproductionChance) {
-              nextGenPool.push(a)
-            } else {
-              altruistsConsumed++
-            }
+            if (Math.random() < config.altruistReproductionChance) nextGenPool.push(a)
+            else altruistsConsumed++
           } else {
             nextGenPool.push(a)
           }
         }
       } else {
         groupsLost++
-        // Entire sibling group perishes
       }
+    }
+
+    // Store group structure for the canvas animation
+    lastVisualFrame.value = {
+      groups: groupOutcomes.map(({ group, hadAA, survived }) => ({
+        hadAA,
+        survived,
+        members: group.map(a => ({ id: a.id, genotype: a.genotype })),
+      })),
     }
 
     // 3. Population cap — randomly trim if needed
@@ -464,6 +464,7 @@ export function useSimulation() {
     generation,
     agents,
     history,
+    lastVisualFrame,
     currentStats,
     isExtinct,
     aAlleleGone,
