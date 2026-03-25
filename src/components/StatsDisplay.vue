@@ -99,12 +99,12 @@ function barWidth(count) {
 }
 
 .panel-title {
-  font-size: 0.75rem;
-  font-weight: 600;
-  text-transform: uppercase;
-  letter-spacing: 0.07em;
+  font-size: 0.78rem;
+  font-weight: 500;
   color: var(--text-muted);
   margin-bottom: 0.6rem;
+  padding-bottom: 0.4rem;
+  border-bottom: 1px solid var(--border);
 }
 
 /* Viability */

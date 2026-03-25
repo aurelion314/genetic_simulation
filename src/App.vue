@@ -7,7 +7,8 @@ import GenerationStepper from './components/GenerationStepper.vue'
 import StatsDisplay from './components/StatsDisplay.vue'
 import ResultsChart from './components/ResultsChart.vue'
 import SimulationCanvas from './components/SimulationCanvas.vue'
-import DebugPanel from './components/DebugPanel.vue'
+import GenerationFlow from './components/GenerationFlow.vue'
+// DebugPanel kept for dev use — import DebugPanel from './components/DebugPanel.vue'
 
 const sim = useSimulation()
 sim.init()
@@ -30,12 +31,9 @@ provide('sim', sim)
       </div>
     </div>
 
-    <ResultsChart />
+    <GenerationFlow />
 
-    <details class="debug-section">
-      <summary class="debug-summary">Developer debug panel</summary>
-      <DebugPanel />
-    </details>
+    <ResultsChart />
   </div>
 </template>
 
@@ -60,33 +58,6 @@ provide('sim', sim)
   gap: 0.75rem;
 }
 
-
-.debug-section {
-  margin-top: 3rem;
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  overflow: hidden;
-}
-
-.debug-summary {
-  padding: 0.6rem 1rem;
-  cursor: pointer;
-  user-select: none;
-  color: var(--text-muted);
-  font-size: 0.82rem;
-  list-style: none;
-}
-
-.debug-summary::-webkit-details-marker { display: none; }
-
-.debug-summary::before {
-  content: '▶ ';
-  font-size: 0.7rem;
-}
-
-details[open] .debug-summary::before {
-  content: '▼ ';
-}
 
 @media (max-width: 700px) {
   .sim-section {

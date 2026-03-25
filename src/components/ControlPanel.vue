@@ -72,12 +72,12 @@ function pct(v) { return (v * 100).toFixed(0) + '%' }
 }
 
 .panel-title {
-  font-size: 0.75rem;
-  font-weight: 600;
-  text-transform: uppercase;
-  letter-spacing: 0.07em;
+  font-size: 0.78rem;
+  font-weight: 500;
   color: var(--text-muted);
   margin-bottom: 0.85rem;
+  padding-bottom: 0.6rem;
+  border-bottom: 1px solid var(--border);
 }
 
 .ctrl-list {
